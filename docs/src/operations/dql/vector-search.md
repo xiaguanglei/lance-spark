@@ -89,3 +89,32 @@ the namespace.
 ## Validation
 
 The Docker integration suite covers `VECTOR_SEARCH` against the directory namespace and a REST namespace backed by a directory namespace. The `Spark Search Docker` GitHub Actions workflow runs both backends for pull requests.
+
+## Refining a batch of candidates
+
+This draft API is available in the Spark 3.5 and Scala 2.12 connector when built with
+`-Pfragment-refinement-draft -Dlance.version=<paired Lance Java version>`. The paired Lance
+JAR must include the Java bindings and native library for candidate refinement.
+
+JVM applications with an existing candidate search can call `LanceFragmentRefinement` to
+re-score candidates from multiple queries together. Build a DataFrame with `queryId` (long),
+`vector` (array of float) and `candidateRowIds` (array of long). Use a unique ID for each
+query row. Supply the logical Lance row
+IDs retained by the candidate search after its global candidate selection. Use the same
+vector column, metric and dataset version as that search.
+
+```scala
+import org.lance.index.DistanceType
+import org.lance.spark.{LanceRef, LanceSparkReadOptions}
+import org.lance.spark.search.LanceFragmentRefinement
+
+val readOptions = LanceSparkReadOptions.from(uri).withRef(LanceRef.ofMain(candidateVersion))
+val hits = LanceFragmentRefinement.refine(
+  candidates, readOptions, "embedding", DistanceType.L2, k = 10, numPartitions = 32)
+```
+
+Spark routes the candidates by physical fragment and Lance reads shared candidate rows
+together for each fragment batch. The connector merges the exact top results for each
+input row and returns `queryId`, `rowId`, `distance` and a one-based `rank`. Use
+`orderBy("queryId", "rank")` if you need ordered output. The refinement API uses direct dataset
+read options and passes storage credentials through the existing Lance read options.
