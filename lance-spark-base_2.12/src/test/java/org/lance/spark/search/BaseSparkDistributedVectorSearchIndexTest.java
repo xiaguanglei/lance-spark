@@ -25,9 +25,10 @@ import org.lance.index.vector.PQBuildParams;
 import org.lance.index.vector.VectorIndexParams;
 import org.lance.index.vector.VectorTrainer;
 import org.lance.spark.LanceDataset;
-import org.lance.spark.LanceRuntime;
+import org.lance.spark.LanceSparkReadOptions;
 import org.lance.spark.LanceSparkSQLProperties;
 import org.lance.spark.search.LanceSearchQuery.SearchType;
+import org.lance.spark.utils.Utils;
 import org.lance.spark.utils.VectorUtils;
 
 import org.apache.spark.sql.Row;
@@ -110,6 +111,77 @@ public abstract class BaseSparkDistributedVectorSearchIndexTest {
   }
 
   // ---------------------------------------------------------------- tests
+
+  @Test
+  void splitsIvfPartitionsWithinOneSegment() throws Exception {
+    String table = createTable("ivf_probes", 1);
+    buildSegmentPerFragment(table, fragmentIds(table));
+    String sql = vectorSearchSql(table, 8, "");
+    List<Row> expected = collect(sql, true);
+    assertEquals(1, planPartitions(table, 8, null, null).length);
+    spark.conf().set(LanceSparkSQLProperties.SEARCH_IVF_TASKS_PER_SEGMENT, "4");
+    InputPartition[] parts = planPartitions(table, 8, null, null);
+    assertEquals(NUM_PARTITIONS, parts.length);
+    List<Integer> probed = new ArrayList<>();
+    for (InputPartition part : parts) {
+      IvfProbe probe = ((LanceDistributedSearchInputPartition) part).getProbe();
+      assertEquals(1, probe.partitions().length);
+      assertEquals(1, probe.distances().length);
+      probed.add(probe.partitions()[0]);
+    }
+    Collections.sort(probed);
+    assertEquals(List.of(0, 1), probed);
+    assertEquals(expected, collect(sql, true));
+    String projected =
+        "SELECT _rowid, id, _distance FROM VECTOR_SEARCH(table => '"
+            + table
+            + "', query_vector => "
+            + queryVectorSql()
+            + ", k => 3, nprobes => 2, columns => array('id','_rowid'))";
+    String metadata =
+        "SELECT _rowid, _distance FROM VECTOR_SEARCH(table => '"
+            + table
+            + "', query_vector => "
+            + queryVectorSql()
+            + ", k => 3, nprobes => 2, columns => array('_rowid'), offset => 2)";
+    List<Row> metadataHits = collect(metadata, true);
+    List<Row> projectedHits = collect(projected, true);
+    assertEquals(3, projectedHits.size());
+    spark.conf().set(LanceSparkSQLProperties.SEARCH_IVF_TASKS_PER_SEGMENT, "1");
+    assertEquals(collect(projected, true), projectedHits);
+    assertEquals(collect(metadata, true), metadataHits);
+  }
+
+  @Test
+  void splitsEachSegmentAndPreservesOffset() throws Exception {
+    String table = createTable("ivf_multi_segment", 2);
+    buildSegmentPerFragment(table, fragmentIds(table));
+    String sql = vectorSearchSql(table, 5, ", offset => 3");
+    List<Row> expected = collect(sql, true);
+    spark.conf().set(LanceSparkSQLProperties.SEARCH_IVF_TASKS_PER_SEGMENT, "2");
+    assertEquals(2 * NUM_PARTITIONS, planPartitions(table, 5, null, null).length);
+    assertEquals(expected, collect(sql, true));
+  }
+
+  @Test
+  void keepsSegmentScanWhenIvfSplittingIsInapplicable() throws Exception {
+    String table = createTable("ivf_fallback", 1);
+    buildSegmentPerFragment(table, fragmentIds(table));
+    spark.conf().set(LanceSparkSQLProperties.SEARCH_IVF_TASKS_PER_SEGMENT, "2");
+    assertEquals(1, planPartitions(table, 5, null, "id > 1").length);
+    assertEquals(1, planPartitions(table, 5, null, null, null, true).length);
+    spark.sql(
+        "INSERT INTO "
+            + table
+            + " SELECT 100, transform(sequence(1, "
+            + DIM
+            + "), x -> CAST(100 AS FLOAT))");
+    assertEquals(2, planPartitions(table, 5, null, null).length);
+    assertEquals(1, planPartitions(table, 5, true, null).length);
+    assertTopKMatchesReference(table, 5);
+    spark.conf().set(LanceSparkSQLProperties.SEARCH_IVF_TASKS_PER_SEGMENT, "0");
+    assertThrows(IllegalArgumentException.class, () -> planPartitions(table, 5, null, null));
+  }
 
   @Test
   void allFragmentsIndexedPlansOneUnitPerSegment() throws Exception {
@@ -857,7 +929,7 @@ public abstract class BaseSparkDistributedVectorSearchIndexTest {
   }
 
   private Dataset openDataset(String table) throws Exception {
-    return Dataset.open().allocator(LanceRuntime.allocator()).uri(datasetUriOf(table)).build();
+    return Utils.openDatasetBuilder(LanceSparkReadOptions.from(datasetUriOf(table))).build();
   }
 
   private String datasetUriOf(String table) throws Exception {

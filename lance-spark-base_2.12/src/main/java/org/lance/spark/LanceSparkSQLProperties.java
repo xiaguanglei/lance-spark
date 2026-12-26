@@ -24,6 +24,23 @@ public final class LanceSparkSQLProperties {
 
   public static final boolean SEARCH_DISTRIBUTED_ENABLED_DEFAULT = false;
 
+  public static final String SEARCH_IVF_TASKS_PER_SEGMENT =
+      "spark.sql.lance.search.distributed.ivfTasksPerSegment";
+
+  public static int searchIvfTasksPerSegment() {
+    String value = getConf(SEARCH_IVF_TASKS_PER_SEGMENT, "1");
+    try {
+      int tasks = Integer.parseInt(value);
+      if (tasks > 0) {
+        return tasks;
+      }
+    } catch (NumberFormatException ignored) {
+      // Report the setting name for malformed values as well as non-positive limits.
+    }
+    throw new IllegalArgumentException(
+        SEARCH_IVF_TASKS_PER_SEGMENT + " must be a positive integer");
+  }
+
   public static boolean isSearchDistributedEnabled() {
     return Boolean.parseBoolean(
         getConf(SEARCH_DISTRIBUTED_ENABLED, String.valueOf(SEARCH_DISTRIBUTED_ENABLED_DEFAULT)));

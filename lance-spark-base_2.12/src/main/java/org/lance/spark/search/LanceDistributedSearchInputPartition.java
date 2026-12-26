@@ -33,33 +33,46 @@ public class LanceDistributedSearchInputPartition implements InputPartition {
   private final LanceSearchQuery query;
   private final List<Integer> fragmentIds;
   private final List<UUID> indexSegments;
+  private final IvfProbe probe;
 
   private LanceDistributedSearchInputPartition(
       StructType schema,
       LanceSearchQuery query,
       List<Integer> fragmentIds,
-      List<UUID> indexSegments) {
+      List<UUID> indexSegments,
+      IvfProbe probe) {
     this.schema = schema;
     this.query = query;
     this.fragmentIds = fragmentIds;
     this.indexSegments = indexSegments;
+    this.probe = probe;
   }
 
   /** An indexed unit: search one segment of a vector index through {@code indexSegments(...)}. */
   public static LanceDistributedSearchInputPartition forIndexSegment(
       StructType schema, LanceSearchQuery query, UUID segmentUuid) {
+    return forIndexSegment(schema, query, segmentUuid, null);
+  }
+
+  static LanceDistributedSearchInputPartition forIndexSegment(
+      StructType schema, LanceSearchQuery query, UUID segmentUuid, IvfProbe probe) {
     return new LanceDistributedSearchInputPartition(
         schema,
         query,
         Collections.emptyList(),
-        Collections.singletonList(Objects.requireNonNull(segmentUuid, "segmentUuid")));
+        Collections.singletonList(Objects.requireNonNull(segmentUuid, "segmentUuid")),
+        probe);
   }
 
   /** A fallback unit: flat KNN over one fragment no index segment covers. */
   public static LanceDistributedSearchInputPartition forFragment(
       StructType schema, LanceSearchQuery query, int fragmentId) {
     return new LanceDistributedSearchInputPartition(
-        schema, query, Collections.singletonList(fragmentId), Collections.emptyList());
+        schema, query, Collections.singletonList(fragmentId), Collections.emptyList(), null);
+  }
+
+  IvfProbe getProbe() {
+    return probe;
   }
 
   public StructType getSchema() {

@@ -162,9 +162,15 @@ namespace client and refresh credentials when opening the dataset.
 
 ### VECTOR_SEARCH
 
-The planner creates one task for every selected vector-index segment and one flat-search task for
+By default, the planner creates one task for every selected vector-index segment and one flat-search task for
 each unindexed fragment. `bypass_vector_index=true` uses only flat-search tasks, while
 `fast_search=true` searches only indexed fragments.
+
+Set `spark.sql.lance.search.distributed.ivfTasksPerSegment` to a positive integer to cap the
+number of tasks searching each eligible IVF_FLAT segment. The default is `1`. Higher values
+split the selected IVF partitions across tasks when the query specifies `nprobes > 1`.
+See [IVF partition parallelism](operations/dql/vector-search.md#ivf-partition-parallelism)
+for eligibility and costs.
 
 A fragment-restricted scan can only prefilter, so a distributed plan cannot reproduce namespace
 execution's default `prefilter=false`, which applies the filter *after* the top k is chosen and

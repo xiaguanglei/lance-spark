@@ -72,7 +72,7 @@ By default, Spark plans `VECTOR_SEARCH` with one input partition and calls the L
 executors, searches vector-index segments and uncovered fragments in parallel, and globally merges
 their candidates. The merge sorts by the distance each task reported, so each
 task returns only its own top `num_results + offset` rows: a row outside a task's local top k
-cannot enter the global top k. `nprobes` and `refine_factor` apply per task.
+cannot enter the global top k. By default, `nprobes` and `refine_factor` apply per task.
 
 Distributed execution treats `nprobes` as an exact probe count. A namespace server can instead
 forward it as a lower bound and let the search probe further, in which case the two paths reach
@@ -85,6 +85,28 @@ which usually returns fewer rows; a distributed plan cannot reproduce that, so o
 with a `filter` fails during planning instead of silently changing the result. `lower_bound` and
 `upper_bound` are not supported either. Disable distributed execution to run any of these through
 the namespace.
+
+### IVF partition parallelism
+
+For a table with a few large IVF_FLAT segments, use multiple Spark tasks per segment.
+The planner selects the IVF partitions once per segment and divides that probe budget
+among the tasks. For example, eight probes with a cap of four tasks give each task two
+partitions when the segment has at least eight partitions.
+
+```sql
+SET spark.sql.lance.search.distributed.enabled=true;
+SET spark.sql.lance.search.distributed.ivfTasksPerSegment=4;
+SELECT id, _distance FROM VECTOR_SEARCH(
+  table => 'lance.default.items', vector_column => 'embedding',
+  query_vector => array(0.12, 0.34, 0.56, 0.78),
+  k => 10, nprobes => 8, columns => array('id'));
+```
+
+Splitting requires full index coverage, an L2 IVF_FLAT index on a top-level fixed-size
+float32 vector, and explicit `nprobes > 1`. Filters, `ef`, `refine_factor`, other index
+types and partially indexed tables keep the existing scan plan. Each task fetches the
+requested payload for its own candidates before Spark merges the results. More tasks can
+increase scheduling and row-fetch costs. Set the cap back to `1` to disable splitting.
 
 ## Validation
 

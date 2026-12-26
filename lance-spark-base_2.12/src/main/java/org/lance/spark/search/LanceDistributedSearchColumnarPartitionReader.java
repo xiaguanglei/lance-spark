@@ -48,6 +48,7 @@ public class LanceDistributedSearchColumnarPartitionReader
   private ExecutorNamespace executorNamespace;
   private Dataset dataset;
   private LanceScanner scanner;
+  private IvfProbeReader probeReader;
   private ArrowReader reader;
   private ColumnarBatch currentBatch;
   private boolean finished;
@@ -62,8 +63,13 @@ public class LanceDistributedSearchColumnarPartitionReader
     if (finished) {
       return false;
     }
-    if (reader == null) {
+    if (reader == null && probeReader == null) {
       openReader();
+    }
+    if (probeReader != null) {
+      currentBatch = probeReader.nextBatch();
+      finished = currentBatch == null;
+      return !finished;
     }
     if (reader.loadNextBatch()) {
       currentBatch =
@@ -90,6 +96,7 @@ public class LanceDistributedSearchColumnarPartitionReader
         first = t;
       }
     }
+    first = closeQuietly(probeReader, first);
     first = closeQuietly(reader, first);
     first = closeQuietly(scanner, first);
     first = closeQuietly(dataset, first);
@@ -120,6 +127,10 @@ public class LanceDistributedSearchColumnarPartitionReader
         Utils.openDatasetBuilder(query.getReadOptions())
             .initialStorageOptions(query.getInitialStorageOptions())
             .build();
+    if (partition.getProbe() != null) {
+      probeReader = new IvfProbeReader(dataset, partition);
+      return;
+    }
     ScanOptions opts = buildScanOptions(partition);
     try {
       scanner = dataset.newScan(opts);
@@ -214,7 +225,7 @@ public class LanceDistributedSearchColumnarPartitionReader
     }
   }
 
-  private static float[] toFloatArray(List<Float> vec) {
+  static float[] toFloatArray(List<Float> vec) {
     float[] arr = new float[vec.size()];
     for (int i = 0; i < arr.length; i++) {
       arr[i] = vec.get(i);

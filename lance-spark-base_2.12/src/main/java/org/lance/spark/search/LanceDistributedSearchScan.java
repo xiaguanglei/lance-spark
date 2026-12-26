@@ -18,6 +18,7 @@ import org.lance.Fragment;
 import org.lance.index.Index;
 import org.lance.index.IndexCriteria;
 import org.lance.index.IndexDescription;
+import org.lance.spark.LanceSparkSQLProperties;
 import org.lance.spark.utils.FieldPathUtils;
 import org.lance.spark.utils.Utils;
 
@@ -143,6 +144,7 @@ public class LanceDistributedSearchScan implements Scan, Batch, Serializable {
           }
         }
       }
+      boolean fullyCovered = fallbackFragments.isEmpty();
       if (fastSearch) {
         fallbackFragments.clear();
       }
@@ -183,6 +185,22 @@ public class LanceDistributedSearchScan implements Scan, Batch, Serializable {
           mixedPlan && resolvedQuery.getRefineFactor() == null
               ? resolvedQuery.toBuilder().refineFactor(1).build()
               : resolvedQuery;
+
+      // Only split fully covered, unfiltered IVF_FLAT searches with explicit probe bounds.
+      // Other indexes and mixed plans retain Lance's normal distance and refinement semantics.
+      int maxTasks = LanceSparkSQLProperties.searchIvfTasksPerSegment();
+      if (maxTasks > 1
+          && fullyCovered
+          && !liveSegments.isEmpty()
+          && vectorIndex.get().isIvfFlatL2()
+          && IvfProbe.supports(dataset, indexedQuery)) {
+        List<LanceDistributedSearchInputPartition> probes = new ArrayList<>();
+        for (UUID segment : liveSegments) {
+          Collections.addAll(
+              probes, IvfProbe.plan(dataset, schema, indexedQuery, segment, maxTasks));
+        }
+        return probes.toArray(new InputPartition[0]);
+      }
 
       List<LanceDistributedSearchInputPartition> units =
           planUnits(indexedQuery, resolvedQuery, liveSegments, fallbackFragments);
@@ -290,7 +308,8 @@ public class LanceDistributedSearchScan implements Scan, Batch, Serializable {
           new VectorIndexSegment(
               segment.uuid(), requireFragmentCoverage(idx.getName(), segment.fragments())));
     }
-    return Optional.of(new VectorIndexInfo(idx.getName(), segments, indexMetric));
+    return Optional.of(
+        new VectorIndexInfo(idx.getName(), segments, indexMetric, idx.getIndexType()));
   }
 
   /**
@@ -460,11 +479,21 @@ public class LanceDistributedSearchScan implements Scan, Batch, Serializable {
     private final String indexName;
     private final List<VectorIndexSegment> segments;
     private final Optional<String> metric;
+    private final String indexType;
 
-    VectorIndexInfo(String indexName, List<VectorIndexSegment> segments, Optional<String> metric) {
+    VectorIndexInfo(
+        String indexName,
+        List<VectorIndexSegment> segments,
+        Optional<String> metric,
+        String indexType) {
       this.indexName = indexName;
       this.segments = Collections.unmodifiableList(new ArrayList<>(segments));
       this.metric = metric;
+      this.indexType = indexType;
+    }
+
+    boolean isIvfFlatL2() {
+      return "IVF_FLAT".equalsIgnoreCase(indexType) && "l2".equals(metric.orElse(null));
     }
 
     String getIndexName() {
