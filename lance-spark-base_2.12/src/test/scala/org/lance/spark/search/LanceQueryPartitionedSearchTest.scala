@@ -72,6 +72,8 @@ class LanceQueryPartitionedSearchTest {
       try writer.delete("id = 8")
       finally writer.close()
 
+      // Stop while the first scanner still owns Arrow buffers, then run the full action.
+      assertEquals(1, hits.take(1).length)
       val actual = hits.orderBy("queryId", "rank").collect()
       assertEquals(keys.size * 2, actual.length)
       for ((key, index) <- keys.zipWithIndex; offset <- 0 until 2) {

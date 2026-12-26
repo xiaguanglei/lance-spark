@@ -97,6 +97,8 @@ The target must have a top-level fixed-size float32 vector column and no `query_
 column. Choose the input partition count for executor parallelism. `batchSize` limits
 queries per native call (default 128). The helper reduces this count for wide vectors or
 large k using a 32 MiB estimate of vector and hit data, with at least one query per call.
+Spark consumes the hits one Arrow batch at a time. An early limit can stop reading results
+before the partition has processed all input queries.
 
 ## Execution
 

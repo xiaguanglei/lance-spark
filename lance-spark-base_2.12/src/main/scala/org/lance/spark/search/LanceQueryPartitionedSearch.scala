@@ -14,6 +14,7 @@
 package org.lance.spark.search
 
 import org.apache.arrow.vector.{Float4Vector, IntVector, UInt8Vector}
+import org.apache.arrow.vector.ipc.ArrowReader
 import org.apache.arrow.vector.types.FloatingPointPrecision
 import org.apache.arrow.vector.types.pojo.ArrowType
 import org.apache.spark.TaskContext
@@ -21,7 +22,7 @@ import org.apache.spark.sql.DataFrame
 import org.apache.spark.sql.types.{ArrayType, FloatType, LongType}
 import org.lance.Dataset
 import org.lance.index.DistanceType
-import org.lance.ipc.{Query, ScanOptions}
+import org.lance.ipc.{LanceScanner, Query, ScanOptions}
 import org.lance.spark.{LanceConstant, LanceSparkReadOptions}
 import org.lance.spark.utils.Utils
 
@@ -96,7 +97,11 @@ object LanceQueryPartitionedSearch extends Serializable {
       if (!rows.hasNext) Iterator.empty
       else {
         val dataset = Utils.openDatasetBuilder(options).build()
-        TaskContext.get().addTaskCompletionListener[Unit](_ => dataset.close())
+        val hits = new PartitionHits(dataset)
+        TaskContext.get().addTaskCompletionListener[Unit] { _ =>
+          try hits.close()
+          finally dataset.close()
+        }
         rows.map { row =>
           require(!row.anyNull, "queryId and vector must be non-null")
           val id = row.getLong(0)
@@ -115,7 +120,7 @@ object LanceQueryPartitionedSearch extends Serializable {
           val scan = new ScanOptions.Builder().nearest(query.build())
             .columns(Collections.singletonList("_distance")).withRowId(true)
           prefilter.foreach(predicate => scan.filter(predicate).prefilter(true))
-          readHits(dataset, scan.build(), batch.iterator.map(_._1).toArray)
+          hits.read(scan.build(), batch.iterator.map(_._1).toArray)
         }
       }
     }
@@ -124,33 +129,40 @@ object LanceQueryPartitionedSearch extends Serializable {
     spark.createDataset(results).toDF("queryId", "rowId", "distance", "rank")
   }
 
-  private def readHits(
-      dataset: Dataset,
-      options: ScanOptions,
-      queryIds: Array[Long]): Iterator[(Long, Long, Float, Int)] = {
-    val hits = Vector.newBuilder[(Long, Long, Float, Int)]
-    val ranks = new Array[Int](queryIds.length)
-    val scanner = dataset.newScan(options)
-    try {
-      val reader = scanner.scanBatches()
-      try {
-        while (reader.loadNextBatch()) {
-          val root = reader.getVectorSchemaRoot
-          val indices = root.getVector("query_index").asInstanceOf[IntVector]
-          val ids = root.getVector(LanceConstant.ROW_ID).asInstanceOf[UInt8Vector]
-          val distances = root.getVector("_distance").asInstanceOf[Float4Vector]
-          for (i <- 0 until root.getRowCount) {
-            val index = indices.get(i)
-            ranks(index) += 1
-            hits += ((queryIds(index), ids.get(i), distances.get(i), ranks(index)))
-          }
+  // Keep one task completion listener even when a partition contains many batches. A downstream
+  // limit may stop consuming an Arrow batch before the next scanner is opened.
+  final private class PartitionHits(dataset: Dataset) extends AutoCloseable {
+    private var scanner: LanceScanner = _
+    private var reader: ArrowReader = _
+
+    def read(options: ScanOptions, queryIds: Array[Long]): Iterator[(Long, Long, Float, Int)] = {
+      close()
+      scanner = dataset.newScan(options)
+      reader = scanner.scanBatches()
+      val ranks = new Array[Int](queryIds.length)
+      Iterator.continually(reader.loadNextBatch()).takeWhile(loaded => loaded).flatMap { _ =>
+        val root = reader.getVectorSchemaRoot
+        val indices = root.getVector("query_index").asInstanceOf[IntVector]
+        val ids = root.getVector(LanceConstant.ROW_ID).asInstanceOf[UInt8Vector]
+        val distances = root.getVector("_distance").asInstanceOf[Float4Vector]
+        (0 until root.getRowCount).iterator.map { i =>
+          val index = indices.get(i)
+          ranks(index) += 1
+          (queryIds(index), ids.get(i), distances.get(i), ranks(index))
         }
-      } finally {
-        reader.close()
       }
-    } finally {
-      scanner.close()
     }
-    hits.result().iterator
+
+    override def close(): Unit = {
+      val currentReader = reader
+      val currentScanner = scanner
+      reader = null
+      scanner = null
+      try {
+        if (currentReader != null) currentReader.close()
+      } finally {
+        if (currentScanner != null) currentScanner.close()
+      }
+    }
   }
 }
