@@ -20,6 +20,7 @@ import org.lance.index.IndexType;
 import org.lance.index.scalar.ScalarIndexParams;
 import org.lance.operation.CreateIndex;
 import org.lance.spark.LanceSparkReadOptions;
+import org.lance.spark.update.BaseOptimizeTest.RecordingNamespace;
 import org.lance.spark.utils.Utils;
 
 import org.apache.spark.sql.Row;
@@ -100,6 +101,62 @@ public abstract class BaseRefreshIndexTest {
       // Spark 4 declares SparkSession.close() as throwing IOException; Spark 3 does not.
       spark.close();
     }
+  }
+
+  private String recordingTable(boolean refresh, String failureMode) {
+    RecordingNamespace.EXECUTOR_INITIALIZATIONS.set(0);
+    RecordingNamespace.EXECUTOR_DESCRIPTIONS.set(0);
+    RecordingNamespace.EXECUTOR_CLOSES.set(0);
+    String prefix = "spark.sql.catalog.index_tasks";
+    spark.conf().set(prefix, "org.lance.spark.LanceNamespaceSparkCatalog");
+    spark.conf().set(prefix + ".impl", RecordingNamespace.class.getName());
+    spark
+        .conf()
+        .set(prefix + ".root", spark.conf().get("spark.sql.catalog." + catalogName + ".root"));
+    spark.conf().set(prefix + ".single_level_ns", "true");
+    spark.conf().set(prefix + ".executor_credential_refresh", Boolean.toString(refresh));
+    spark.conf().set(prefix + ".failure_mode", failureMode);
+    return "index_tasks.default." + tableName;
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testCreateAndRefreshRespectExecutorCredentialRefresh(boolean enabled) {
+    createTable();
+    appendFragment(0, 10);
+    String table = recordingTable(enabled, enabled ? "" : "open_and_close");
+    spark.sql("alter table " + table + " create index idx_id using zonemap (id)").collectAsList();
+    Assertions.assertEquals(enabled ? 1 : 0, RecordingNamespace.EXECUTOR_INITIALIZATIONS.get());
+    Assertions.assertEquals(enabled ? 1 : 0, RecordingNamespace.EXECUTOR_CLOSES.get());
+
+    appendFragment(10, 20);
+    spark.sql("alter table " + table + " refresh index idx_id").collectAsList();
+    Assertions.assertEquals(enabled ? 2 : 0, RecordingNamespace.EXECUTOR_INITIALIZATIONS.get());
+    Assertions.assertEquals(enabled, RecordingNamespace.EXECUTOR_DESCRIPTIONS.get() > 0);
+    Assertions.assertEquals(enabled ? 2 : 0, RecordingNamespace.EXECUTOR_CLOSES.get());
+    Assertions.assertEquals(2, coverage().size());
+  }
+
+  @Test
+  public void testRefreshClosesExecutorNamespaceWhenOpenFails() {
+    createTable();
+    appendFragment(0, 10);
+    String table = recordingTable(true, "open_and_close");
+    // Even with refresh enabled, a path-based index build has no table ID to look up.
+    spark
+        .sql("alter table index_tasks.`" + tableDir + "` create index idx_id using zonemap (id)")
+        .collectAsList();
+    Assertions.assertEquals(0, RecordingNamespace.EXECUTOR_INITIALIZATIONS.get());
+
+    appendFragment(10, 20);
+    Assertions.assertThrows(
+        Exception.class,
+        () -> spark.sql("alter table " + table + " refresh index idx_id").collectAsList());
+    Assertions.assertTrue(RecordingNamespace.EXECUTOR_DESCRIPTIONS.get() > 0);
+    Assertions.assertEquals(
+        RecordingNamespace.EXECUTOR_INITIALIZATIONS.get(),
+        RecordingNamespace.EXECUTOR_CLOSES.get());
+    Assertions.assertEquals(1, coverage().size());
   }
 
   /** Refresh indexes the fragments an index does not cover, and only those. */

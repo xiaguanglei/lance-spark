@@ -23,11 +23,13 @@ import org.apache.spark.sql.catalyst.plans.logical.{AddIndexOutputType, LanceNam
 import org.apache.spark.sql.connector.catalog.{Identifier, TableCatalog}
 import org.apache.spark.sql.util.LanceSerializeUtil.{decode, encode}
 import org.apache.spark.unsafe.types.UTF8String
+import org.apache.spark.util.Utils.tryWithSafeFinally
 import org.lance.Dataset
 import org.lance.index.{Index, IndexOptions, IndexParams, IndexType}
 import org.lance.index.scalar.ScalarIndexParams
 import org.lance.schema.{LanceField, LanceSchema}
 import org.lance.spark.{BaseLanceNamespaceSparkCatalog, LanceDataset, LanceSparkReadOptions}
+import org.lance.spark.internal.ExecutorNamespace
 import org.lance.spark.utils.{FieldPathUtils, Utils}
 
 import java.util.{Collections, Locale, UUID}
@@ -294,18 +296,22 @@ case class ScalarSegmentIndexTask(
       .replace(true)
       .build()
 
-    val dataset = Utils.openDatasetBuilder(readOptions)
-      .initialStorageOptions(initialStorageOptions.map(_.asJava).orNull)
-      .runtimeNamespace(
-        namespaceImpl.orNull,
-        namespaceProperties.map(_.asJava).orNull,
-        tableId.map(_.asJava).orNull)
-      .build()
+    val executorNamespace = ExecutorNamespace.acquire(
+      readOptions,
+      if (readOptions.getTableId == null) null else namespaceImpl.orNull,
+      namespaceProperties.map(_.asJava).orNull)
 
-    try {
-      encode(dataset.createIndex(indexOptions))
-    } finally {
-      dataset.close()
+    tryWithSafeFinally {
+      val dataset = Utils.openDatasetBuilder(readOptions)
+        .initialStorageOptions(initialStorageOptions.map(_.asJava).orNull)
+        .build()
+      tryWithSafeFinally {
+        encode(dataset.createIndex(indexOptions))
+      } {
+        dataset.close()
+      }
+    } {
+      executorNamespace.close()
     }
   }
 }
