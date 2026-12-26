@@ -113,7 +113,7 @@ object LanceQueryPartitionedSearch extends Serializable {
           nprobes.foreach(query.setNprobes)
           metric.foreach(query.setDistanceType)
           val scan = new ScanOptions.Builder().nearest(query.build())
-            .columns(Collections.emptyList[String]()).withRowId(true)
+            .columns(Collections.singletonList("_distance")).withRowId(true)
           prefilter.foreach(predicate => scan.filter(predicate).prefilter(true))
           readHits(dataset, scan.build(), batch.iterator.map(_._1).toArray)
         }
