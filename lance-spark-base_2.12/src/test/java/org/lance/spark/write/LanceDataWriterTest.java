@@ -14,6 +14,8 @@
 package org.lance.spark.write;
 
 import org.lance.FragmentMetadata;
+import org.lance.fragment.DataFile;
+import org.lance.fragment.RowIdMeta;
 import org.lance.spark.LanceSparkReadOptions;
 import org.lance.spark.LanceSparkWriteOptions;
 
@@ -33,15 +35,55 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 public class LanceDataWriterTest {
   @TempDir static Path tempDir;
+
+  @Test
+  public void testStripRowIdKeepsOriginalFragmentMetadata() {
+    FragmentMetadata fragment =
+        new FragmentMetadata(0, Collections.emptyList(), 1L, null, null, null, null);
+    List<FragmentMetadata> fragments =
+        LanceDataWriter.stripRowIdMeta(Collections.singletonList(fragment));
+    assertEquals(1, fragments.size());
+    assertSame(fragment, fragments.get(0));
+  }
+
+  @Test
+  public void testStripRowIdPreservesOverlaysAndClustering() {
+    DataFile base = new DataFile("base.lance", new int[] {0}, new int[] {0}, 2, 1, 96L, null);
+    DataFile overlay = new DataFile("overlay.lance", new int[] {0}, new int[] {0}, 2, 1, 80L, null);
+    FragmentMetadata fragment =
+        new FragmentMetadata(
+            7,
+            Collections.singletonList(base),
+            1L,
+            null,
+            RowIdMeta.fromRowIds(new long[] {42L}),
+            null,
+            null,
+            Arrays.asList(base, overlay),
+            5L,
+            Collections.singletonMap("source", "import"));
+
+    FragmentMetadata stripped =
+        LanceDataWriter.stripRowIdMeta(Collections.singletonList(fragment)).get(0);
+
+    assertNull(stripped.getRowIdMeta());
+    assertEquals(fragment.getFiles(), stripped.getFiles());
+    assertEquals(fragment.getReferencedLanceFiles(), stripped.getReferencedLanceFiles());
+    assertEquals(fragment.getClusteringId(), stripped.getClusteringId());
+    assertEquals(fragment.getMetadata(), stripped.getMetadata());
+  }
 
   @Test
   public void testLanceDataWriter(TestInfo testInfo) throws IOException {
@@ -74,6 +116,8 @@ public class LanceDataWriterTest {
       List<FragmentMetadata> fragments = commitMessage.getFragments();
       assertEquals(1, fragments.size());
       assertEquals(rows, fragments.get(0).getPhysicalRows());
+      assertNull(fragments.get(0).getRowIdMeta());
+      assertEquals(fragments.get(0).getFiles(), fragments.get(0).getReferencedLanceFiles());
     }
   }
 
