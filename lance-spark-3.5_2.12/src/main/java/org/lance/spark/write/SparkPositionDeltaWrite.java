@@ -730,15 +730,7 @@ public class SparkPositionDeltaWrite implements DeltaWrite, RequiresDistribution
         ids[i] = rowIds.get(offset + i);
       }
       offset += count;
-      result.add(
-          new FragmentMetadata(
-              fragment.getId(),
-              fragment.getFiles(),
-              fragment.getPhysicalRows(),
-              fragment.getDeletionFile(),
-              RowIdMeta.fromRowIds(ids),
-              fragment.getCreatedAtVersionMeta(),
-              fragment.getLastUpdatedAtVersionMeta()));
+      result.add(LanceDataWriter.withRowIdMeta(fragment, RowIdMeta.fromRowIds(ids)));
     }
     return result;
   }

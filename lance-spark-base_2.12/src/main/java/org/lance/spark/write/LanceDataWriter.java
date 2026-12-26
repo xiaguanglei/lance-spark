@@ -17,6 +17,7 @@ import org.lance.Dataset;
 import org.lance.Fragment;
 import org.lance.FragmentMetadata;
 import org.lance.WriteParams;
+import org.lance.fragment.RowIdMeta;
 import org.lance.memwal.MemWalIndexDetails;
 import org.lance.memwal.ShardingField;
 import org.lance.memwal.ShardingSpec;
@@ -208,26 +209,24 @@ public class LanceDataWriter implements DataWriter<InternalRow> {
   static List<FragmentMetadata> stripRowIdMeta(List<FragmentMetadata> fragments) {
     List<FragmentMetadata> stripped = new ArrayList<>(fragments.size());
     for (FragmentMetadata fragment : fragments) {
-      // Detached Spark writes already opt out of row IDs. Keep the native fragment
-      // in this case so SDK fields outside this constructor survive the driver commit.
-      if (fragment.getRowIdMeta() == null) {
-        stripped.add(fragment);
-        continue;
-      }
-      stripped.add(
-          new FragmentMetadata(
-              fragment.getId(),
-              fragment.getFiles(),
-              fragment.getPhysicalRows(),
-              fragment.getDeletionFile(),
-              null,
-              fragment.getCreatedAtVersionMeta(),
-              fragment.getLastUpdatedAtVersionMeta(),
-              fragment.getReferencedLanceFiles(),
-              fragment.getClusteringId(),
-              fragment.getMetadata()));
+      stripped.add(fragment.getRowIdMeta() == null ? fragment : withRowIdMeta(fragment, null));
     }
     return stripped;
+  }
+
+  /** Change only the row IDs when stripping task-local IDs or restoring IDs for an update. */
+  static FragmentMetadata withRowIdMeta(FragmentMetadata fragment, RowIdMeta rowIdMeta) {
+    return new FragmentMetadata(
+        fragment.getId(),
+        fragment.getFiles(),
+        fragment.getPhysicalRows(),
+        fragment.getDeletionFile(),
+        rowIdMeta,
+        fragment.getCreatedAtVersionMeta(),
+        fragment.getLastUpdatedAtVersionMeta(),
+        fragment.getReferencedLanceFiles(),
+        fragment.getClusteringId(),
+        fragment.getMetadata());
   }
 
   /** A freshly-constructed buffer paired with the Fragment.create task that consumes from it. */

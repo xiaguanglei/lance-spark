@@ -19,11 +19,13 @@ import org.lance.FragmentMetadata;
 import org.lance.WriteParams;
 import org.lance.WriteParams.WriteMode;
 import org.lance.fragment.DataFile;
+import org.lance.fragment.RowIdMeta;
 import org.lance.schema.LanceField;
 import org.lance.spark.LanceRuntime;
 import org.lance.spark.LanceSparkWriteOptions;
 import org.lance.spark.TestUtils;
 import org.lance.spark.utils.BlobUtils;
+import org.lance.spark.utils.Utils;
 
 import org.apache.arrow.dataset.scanner.Scanner;
 import org.apache.arrow.memory.BufferAllocator;
@@ -227,6 +229,41 @@ public class LanceBatchWriteTest {
             assertEquals(rows, totalRowsRead);
           }
         }
+      }
+    }
+  }
+
+  @Test
+  public void testTaskCommitPreservesCustomFragmentMetadata(TestInfo testInfo) throws Exception {
+    String uri =
+        TestUtils.getDatasetUri(tempDir.toString(), testInfo.getTestMethod().get().getName());
+    try (BufferAllocator allocator = new RootAllocator(Long.MAX_VALUE)) {
+      Schema schema = createTableWithDroppedMiddleColumn(allocator, uri);
+      FragmentMetadata fragment =
+          writeFragments(allocator, uri, schema, WriteMode.APPEND, 0, 1).get(0);
+      Map<String, String> metadata = Collections.singletonMap("source", "import");
+      FragmentMetadata external =
+          new FragmentMetadata(
+              fragment.getId(),
+              fragment.getFiles(),
+              fragment.getPhysicalRows(),
+              fragment.getDeletionFile(),
+              RowIdMeta.fromRowIds(new long[] {42L}),
+              fragment.getCreatedAtVersionMeta(),
+              fragment.getLastUpdatedAtVersionMeta(),
+              fragment.getReferencedLanceFiles(),
+              fragment.getClusteringId(),
+              metadata);
+
+      newBatchWrite(schema, uri, false)
+          .commit(
+              new WriterCommitMessage[] {
+                LanceBatchWrite.taskCommit(Collections.singletonList(external))
+              });
+
+      try (Dataset dataset = Utils.openDatasetBuilder(LanceSparkWriteOptions.from(uri)).build()) {
+        assertEquals(1, dataset.countRows());
+        assertEquals(metadata, dataset.getFragments().get(0).metadata().getMetadata());
       }
     }
   }

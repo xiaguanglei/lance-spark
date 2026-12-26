@@ -59,7 +59,7 @@ public class LanceDataWriterTest {
   }
 
   @Test
-  public void testStripRowIdPreservesOverlaysAndClustering() {
+  public void testChangingRowIdPreservesOverlaysAndClustering() {
     DataFile base = new DataFile("base.lance", new int[] {0}, new int[] {0}, 2, 1, 96L, null);
     DataFile overlay = new DataFile("overlay.lance", new int[] {0}, new int[] {0}, 2, 1, 80L, null);
     FragmentMetadata fragment =
@@ -83,6 +83,13 @@ public class LanceDataWriterTest {
     assertEquals(fragment.getReferencedLanceFiles(), stripped.getReferencedLanceFiles());
     assertEquals(fragment.getClusteringId(), stripped.getClusteringId());
     assertEquals(fragment.getMetadata(), stripped.getMetadata());
+
+    RowIdMeta restoredIds = RowIdMeta.fromRowIds(new long[] {99L});
+    FragmentMetadata restored = LanceDataWriter.withRowIdMeta(stripped, restoredIds);
+    assertSame(restoredIds, restored.getRowIdMeta());
+    assertEquals(fragment.getReferencedLanceFiles(), restored.getReferencedLanceFiles());
+    assertEquals(fragment.getClusteringId(), restored.getClusteringId());
+    assertEquals(fragment.getMetadata(), restored.getMetadata());
   }
 
   @Test
