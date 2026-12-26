@@ -28,11 +28,9 @@ import java.util.Map;
  * The credential/open context for a blob source dataset, captured on the driver when its scan is
  * built and shipped to write executors so they can reopen the source to resolve blob references.
  *
- * <p>This mirrors how distributed compaction and index builds carry credentials to executors (see
- * {@code OptimizeTaskExecutor} / {@code FragmentIndexTask}): the executor reconstructs the open via
- * {@link Utils#openDatasetBuilder(LanceSparkReadOptions)} with {@code runtimeNamespace(...)} so
- * that vended credentials returned by {@code namespace.describeTable()} (e.g. STS tokens from
- * Iceberg REST, Polaris, Unity) keep auto-refreshing while blobs are read.
+ * <p>Each resolver uses the source's pinned read options, initial storage options and executor
+ * credential refresh policy. When refresh is enabled and supported, the resolver owns the namespace
+ * client for the lifetime of the cached source dataset.
  *
  * <p>The blob source is generally a <em>different</em> table than the one a write task targets, so
  * this context cannot be derived from the write options; it must travel from the read side.

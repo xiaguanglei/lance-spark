@@ -826,6 +826,10 @@ Spark accepts `BINARY` on write. The connector maps that to the Arrow blob write
 
 Copy blobs between Lance tables with a direct column select in `INSERT ... SELECT` or CTAS. See [INSERT INTO](operations/dml/insert-into.md#copying-blob-v2-columns) and [CREATE TABLE](operations/ddl/create-table.md#blob-v2-columns).
 
+When a write task reopens a blob source captured by the Spark extension, it uses the source
+catalog's `executor_credential_refresh` setting. With refresh disabled, executors use the storage
+options supplied by the driver for that source.
+
 ```sql
 CREATE TABLE lance.mydb.users (
     id INT NOT NULL,

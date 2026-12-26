@@ -13,7 +13,7 @@
  */
 package org.lance.spark.utils
 
-import org.apache.arrow.memory.RootAllocator
+import org.apache.arrow.memory.{BufferAllocator, RootAllocator}
 import org.apache.arrow.vector.{LargeVarBinaryVector, VectorSchemaRoot}
 import org.apache.arrow.vector.complex.StructVector
 import org.apache.arrow.vector.types.pojo.{ArrowType, Field, FieldType, Schema}
@@ -21,13 +21,40 @@ import org.junit.jupiter.api.Assertions._
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.lance.{BlobFile, Dataset, WriteParams}
+import org.lance.namespace.LanceNamespace
+import org.lance.namespace.model.{DescribeTableRequest, DescribeTableResponse}
+import org.lance.spark.{LanceRef, LanceSparkReadOptions}
 import org.lance.spark.write.SingleBatchArrowReader
 
 import java.io.IOException
 import java.nio.file.{Files, Path, Paths}
-import java.util.{Arrays, Collections, List => JList}
+import java.util.{Arrays, Collections, List => JList, Map => JMap}
+import java.util.concurrent.atomic.AtomicInteger
 
 import scala.collection.JavaConverters._
+
+object RecordingBlobNamespace {
+  val opens = new AtomicInteger()
+  val closes = new AtomicInteger()
+}
+
+class RecordingBlobNamespace extends LanceNamespace with AutoCloseable {
+  private var location: String = _
+
+  override def initialize(properties: JMap[String, String], allocator: BufferAllocator): Unit = {
+    location = properties.get("location")
+    RecordingBlobNamespace.opens.incrementAndGet()
+  }
+
+  override def namespaceId(): String = location
+
+  override def describeTable(request: DescribeTableRequest): DescribeTableResponse =
+    new DescribeTableResponse().location(location)
+
+  override def close(): Unit = {
+    RecordingBlobNamespace.closes.incrementAndGet()
+  }
+}
 
 class BlobReferenceResolverTest {
   @TempDir var tempDir: Path = _
@@ -135,6 +162,73 @@ class BlobReferenceResolverTest {
       assertFalse(files.isEmpty)
       files.foreach(Files.delete)
     } finally paths.close()
+  }
+
+  private def sourceContext(uri: String, refresh: Boolean, version: Long = 1): BlobSourceContext = {
+    val options = LanceSparkReadOptions.builder()
+      .datasetUri(uri)
+      .tableId(Collections.singletonList("source"))
+      .executorCredentialRefresh(refresh)
+      .ref(LanceRef.ofMain(version))
+      .build()
+    new BlobSourceContext(
+      options,
+      Collections.emptyMap(),
+      classOf[RecordingBlobNamespace].getName,
+      Collections.singletonMap("location", uri))
+  }
+
+  @Test
+  def cachesClientsOnlyForSourcesWithRefreshEnabled(): Unit = withSource() { (uri, refs) =>
+    withSource(name = "other.lance") { (other, otherRefs) =>
+      val enabled = sourceContext(uri, refresh = true)
+      val disabled = sourceContext(other, refresh = false)
+      // Remove the rows from the latest version to exercise the pinned source snapshot.
+      val latest = Utils.openDatasetBuilder(LanceSparkReadOptions.from(uri)).build()
+      try {
+        latest.delete("true")
+        assertEquals(0L, latest.countRows())
+      } finally latest.close()
+
+      val opens = RecordingBlobNamespace.opens.get()
+      val closes = RecordingBlobNamespace.closes.get()
+      val resolver = new BlobReferenceResolver(Map(uri -> enabled, other -> disabled).asJava)
+      try {
+        assertArrayEquals(data, resolver.resolve(otherRefs.get(0)))
+        assertEquals(opens, RecordingBlobNamespace.opens.get())
+        assertArrayEquals(data, resolver.resolve(refs.get(0)))
+        assertArrayEquals(data, resolver.resolve(refs.get(1)))
+        assertEquals(opens + 1, RecordingBlobNamespace.opens.get())
+        assertEquals(closes, RecordingBlobNamespace.closes.get())
+        assertNull(enabled.getReadOptions.getNamespace)
+      } finally resolver.close()
+      resolver.close()
+      assertEquals(closes + 1, RecordingBlobNamespace.closes.get())
+    }
+  }
+
+  @Test
+  def workerPolicyCanDisableNamespaceReconstruction(): Unit = withSource() { (uri, refs) =>
+    val options = sourceContext(uri, refresh = true).getReadOptions
+    val context =
+      new BlobSourceContext(options, Collections.emptyMap(), "glue", Collections.emptyMap())
+    val resolver = new BlobReferenceResolver(Collections.singletonMap(uri, context))
+    try assertArrayEquals(data, resolver.resolve(refs.get(0)))
+    finally resolver.close()
+  }
+
+  @Test
+  def failedSourceOpenReleasesClientImmediately(): Unit = withSource() { (uri, refs) =>
+    val context = sourceContext(uri, refresh = true, version = 99)
+    val opens = RecordingBlobNamespace.opens.get()
+    val closes = RecordingBlobNamespace.closes.get()
+    val resolver = new BlobReferenceResolver(Collections.singletonMap(uri, context))
+    try {
+      assertThrows(classOf[Exception], () => resolver.resolve(refs.get(0)))
+      assertEquals(opens + 1, RecordingBlobNamespace.opens.get())
+      assertEquals(closes + 1, RecordingBlobNamespace.closes.get())
+    } finally resolver.close()
+    assertEquals(closes + 1, RecordingBlobNamespace.closes.get())
   }
 
   @Test

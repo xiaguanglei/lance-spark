@@ -16,6 +16,7 @@ package org.lance.spark.utils;
 import org.lance.BlobFile;
 import org.lance.Dataset;
 import org.lance.spark.LanceSparkReadOptions;
+import org.lance.spark.internal.ExecutorNamespace;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -36,10 +37,8 @@ import java.util.Map;
  * <p><b>Snapshot pinning.</b> Physical row addresses ({@code _rowaddr}) are only valid for the
  * dataset version they were read from, and {@link BlobReference} does not carry a version. This
  * resolver therefore relies on {@link BlobSourceContext} (captured on the driver by {@code
- * LanceBlobSourceContextRule} and opened via {@link
- * Utils#openDatasetBuilder(LanceSparkReadOptions)} with {@code runtimeNamespace(...)}) to pin the
- * source dataset to the scanned version and keep vended credentials refreshing. When no context is
- * registered for a URI (e.g. local filesystem source or SQL extension disabled), it falls back to
+ * LanceBlobSourceContextRule}) to pin each source to its scanned version and apply that source's
+ * executor credential refresh policy. When no context is registered for a URI, it falls back to
  * opening the latest version by URI alone, which is only safe if the source has not been modified
  * or compacted since the scan.
  *
@@ -52,8 +51,24 @@ import java.util.Map;
  */
 public class BlobReferenceResolver implements AutoCloseable {
 
-  /** Cache of opened datasets keyed by dataset URI. */
-  private final Map<String, Dataset> datasetCache = new HashMap<>();
+  /** A cached source must keep its credential provider alive until the dataset is closed. */
+  private static final class Source implements AutoCloseable {
+    final Dataset dataset;
+    final ExecutorNamespace namespace;
+
+    Source(Dataset dataset, ExecutorNamespace namespace) {
+      this.dataset = dataset;
+      this.namespace = namespace;
+    }
+
+    @Override
+    public void close() {
+      CloseableUtil.closeQuietly(dataset);
+      CloseableUtil.closeQuietly(namespace);
+    }
+  }
+
+  private final Map<String, Source> datasetCache = new HashMap<>();
 
   /** Per-source open/credential context, keyed by dataset URI. */
   private final Map<String, BlobSourceContext> sourceContexts;
@@ -204,29 +219,40 @@ public class BlobReferenceResolver implements AutoCloseable {
   }
 
   private Dataset getOrOpenDataset(String datasetUri) {
-    return datasetCache.computeIfAbsent(datasetUri, this::openDataset);
+    return datasetCache.computeIfAbsent(datasetUri, this::openSource).dataset;
   }
 
-  private Dataset openDataset(String datasetUri) {
+  private Source openSource(String datasetUri) {
     BlobSourceContext context = sourceContexts.get(datasetUri);
-    if (context != null) {
-      // Reopen the source the same way executors do for compaction/index: route through the
-      // namespace client so vended (auto-refreshing) credentials remain valid while reading blobs.
-      return Utils.openDatasetBuilder(context.getReadOptions())
-          .initialStorageOptions(context.getInitialStorageOptions())
-          .runtimeNamespace(
-              context.getNamespaceImpl(), context.getNamespaceProperties(), context.getTableId())
-          .build();
+    if (context == null) {
+      // No captured source context (e.g. a local source or the capture extension is disabled).
+      return new Source(
+          Utils.openDatasetBuilder(LanceSparkReadOptions.from(datasetUri)).build(), null);
     }
-    // No captured context (e.g. local filesystem source, or the capture extension is not enabled).
-    return Utils.openDatasetBuilder(LanceSparkReadOptions.from(datasetUri)).build();
+
+    // ExecutorNamespace attaches the task's client to its options. Keep the captured options
+    // reusable across resolvers and never inherit a driver-side namespace client.
+    LanceSparkReadOptions options = context.getReadOptions().toBuilder().namespace(null).build();
+    ExecutorNamespace namespace =
+        ExecutorNamespace.acquire(
+            options,
+            context.getTableId() == null ? null : context.getNamespaceImpl(),
+            context.getNamespaceProperties());
+    try {
+      Dataset dataset =
+          Utils.openDatasetBuilder(options)
+              .initialStorageOptions(context.getInitialStorageOptions())
+              .build();
+      return new Source(dataset, namespace);
+    } catch (Throwable failure) {
+      CloseableUtil.closeQuietly(namespace);
+      throw failure;
+    }
   }
 
   @Override
   public void close() {
-    for (Dataset dataset : datasetCache.values()) {
-      CloseableUtil.closeQuietly(dataset);
-    }
+    datasetCache.values().forEach(Source::close);
     datasetCache.clear();
   }
 
