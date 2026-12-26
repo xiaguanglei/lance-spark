@@ -279,7 +279,13 @@ case class ScalarSegmentIndexTask(
     initialStorageOptions: Option[Map[String, String]]) extends Serializable {
 
   def execute(): String = {
-    val readOptions = decode[LanceSparkReadOptions](encodedReadOptions)
+    val decoded = decode[LanceSparkReadOptions](encodedReadOptions)
+    // Preserve the explicit task table ID override used by runtimeNamespace.
+    val readOptions = tableId match {
+      case Some(id) if id.asJava != decoded.getTableId =>
+        decoded.toBuilder.tableId(id.asJava).build()
+      case _ => decoded
+    }
     val indexType = IndexUtils.scalarSegmentIndexType(method).getOrElse {
       throw new UnsupportedOperationException(
         s"Unsupported Lance index method: $method")

@@ -127,7 +127,9 @@ public abstract class BaseRefreshIndexTest {
     String table = recordingTable(enabled, enabled ? "" : "open_and_close");
     spark.sql("alter table " + table + " create index idx_id using zonemap (id)").collectAsList();
     Assertions.assertEquals(enabled ? 1 : 0, RecordingNamespace.EXECUTOR_INITIALIZATIONS.get());
+    Assertions.assertEquals(enabled, RecordingNamespace.EXECUTOR_DESCRIPTIONS.get() > 0);
     Assertions.assertEquals(enabled ? 1 : 0, RecordingNamespace.EXECUTOR_CLOSES.get());
+    RecordingNamespace.EXECUTOR_DESCRIPTIONS.set(0);
 
     appendFragment(10, 20);
     spark.sql("alter table " + table + " refresh index idx_id").collectAsList();
@@ -149,9 +151,11 @@ public abstract class BaseRefreshIndexTest {
     Assertions.assertEquals(0, RecordingNamespace.EXECUTOR_INITIALIZATIONS.get());
 
     appendFragment(10, 20);
-    Assertions.assertThrows(
-        Exception.class,
-        () -> spark.sql("alter table " + table + " refresh index idx_id").collectAsList());
+    Exception failure =
+        Assertions.assertThrows(
+            Exception.class,
+            () -> spark.sql("alter table " + table + " refresh index idx_id").collectAsList());
+    Assertions.assertTrue(causeChain(failure).contains("executor namespace open failure"));
     Assertions.assertTrue(RecordingNamespace.EXECUTOR_DESCRIPTIONS.get() > 0);
     Assertions.assertEquals(
         RecordingNamespace.EXECUTOR_INITIALIZATIONS.get(),
