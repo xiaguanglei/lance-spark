@@ -171,7 +171,8 @@ For repeated distributed vector searches of the same pinned dataset version,
 that completed the previous indexed tasks, so later tasks can reuse their Lance Session caches.
 The default is `false`. The hints apply to indexed units within the same Spark application.
 New snapshots and flat-search tasks use normal placement. Spark can still select another
-executor when the preferred executor is unavailable.
+executor when the preferred executor is unavailable. Successful tasks report a placement
+only when the driver has no live owner or the task ran on a different executor.
 
 A fragment-restricted scan can only prefilter, so a distributed plan cannot reproduce namespace
 execution's default `prefilter=false`, which applies the filter *after* the top k is chosen and

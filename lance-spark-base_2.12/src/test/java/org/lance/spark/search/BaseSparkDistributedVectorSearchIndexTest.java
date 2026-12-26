@@ -162,6 +162,15 @@ public abstract class BaseSparkDistributedVectorSearchIndexTest {
     BlockManagerId live = owners.value().values().iterator().next();
     BlockManagerId removed =
         BlockManagerId.apply("removed", live.host(), live.port(), Option.empty());
+    for (InputPartition partition : planPartitions(table, 5, null, null)) {
+      LanceDistributedSearchInputPartition unit = (LanceDistributedSearchInputPartition) partition;
+      if (!unit.getIndexSegments().isEmpty()) {
+        assertFalse(unit.shouldReportOwner(owners.lookup(unit.cacheKey())));
+      } else {
+        assertFalse(unit.shouldReportOwner(live));
+      }
+      assertEquals(!unit.getIndexSegments().isEmpty(), unit.shouldReportOwner(removed));
+    }
     for (DistributedSearchCacheAffinity.Key key : owners.value().keySet()) {
       owners.add(new AbstractMap.SimpleImmutableEntry<>(key, removed));
     }

@@ -35,7 +35,7 @@ public class LanceDistributedSearchInputPartition implements InputPartition {
   private final LanceSearchQuery query;
   private final List<Integer> fragmentIds;
   private final List<UUID> indexSegments;
-  private final String preferredExecutor;
+  private final BlockManagerId preferredExecutor;
 
   private LanceDistributedSearchInputPartition(
       StructType schema,
@@ -50,7 +50,7 @@ public class LanceDistributedSearchInputPartition implements InputPartition {
       LanceSearchQuery query,
       List<Integer> fragmentIds,
       List<UUID> indexSegments,
-      String preferredExecutor) {
+      BlockManagerId preferredExecutor) {
     this.schema = schema;
     this.query = query;
     this.fragmentIds = fragmentIds;
@@ -96,14 +96,23 @@ public class LanceDistributedSearchInputPartition implements InputPartition {
   }
 
   LanceDistributedSearchInputPartition withPreferredExecutor(BlockManagerId preferred) {
-    String location =
-        new ExecutorCacheTaskLocation(preferred.host(), preferred.executorId()).toString();
     return new LanceDistributedSearchInputPartition(
-        schema, query, fragmentIds, indexSegments, location);
+        schema, query, fragmentIds, indexSegments, preferred);
+  }
+
+  // A successful placement already known to the driver needs no accumulator payload.
+  boolean shouldReportOwner(BlockManagerId actual) {
+    return !indexSegments.isEmpty() && !actual.equals(preferredExecutor);
   }
 
   @Override
   public String[] preferredLocations() {
-    return preferredExecutor == null ? new String[0] : new String[] {preferredExecutor};
+    if (preferredExecutor == null) {
+      return new String[0];
+    }
+    return new String[] {
+      new ExecutorCacheTaskLocation(preferredExecutor.host(), preferredExecutor.executorId())
+          .toString()
+    };
   }
 }

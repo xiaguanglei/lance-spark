@@ -28,6 +28,7 @@ import org.apache.spark.sql.connector.read.PartitionReader;
 import org.apache.spark.sql.types.StructField;
 import org.apache.spark.sql.types.StructType;
 import org.apache.spark.sql.vectorized.ColumnarBatch;
+import org.apache.spark.storage.BlockManagerId;
 
 import java.io.IOException;
 import java.util.AbstractMap;
@@ -80,9 +81,10 @@ public class LanceDistributedSearchColumnarPartitionReader
     if (firstRead && owners != null && !partition.getIndexSegments().isEmpty()) {
       // A downstream limit can close this reader before reaching EOF. Spark only merges the
       // accumulator from successful tasks, and the first read has already accessed the index.
-      owners.add(
-          new AbstractMap.SimpleImmutableEntry<>(
-              partition.cacheKey(), SparkEnv.get().blockManager().blockManagerId()));
+      BlockManagerId actual = SparkEnv.get().blockManager().blockManagerId();
+      if (partition.shouldReportOwner(actual)) {
+        owners.add(new AbstractMap.SimpleImmutableEntry<>(partition.cacheKey(), actual));
+      }
     }
     if (hasNext) {
       currentBatch =
