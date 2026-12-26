@@ -17,10 +17,8 @@ import org.lance.spark.LanceRef;
 import org.lance.spark.LanceSparkReadOptions;
 
 import org.apache.spark.SparkContext;
-import org.apache.spark.sql.SparkSession;
 import org.apache.spark.storage.BlockManagerId;
 import org.apache.spark.util.AccumulatorV2;
-import scala.Option;
 
 import java.io.Serializable;
 import java.util.LinkedHashMap;
@@ -35,17 +33,6 @@ final class DistributedSearchCacheAffinity {
   private static final int MAX_OWNERS = 4096;
 
   private DistributedSearchCacheAffinity() {}
-
-  static SparkContext activeContext() {
-    Option<SparkSession> session = SparkSession.getActiveSession();
-    if (session.isEmpty() || session.get().sparkContext().isStopped()) {
-      session = SparkSession.getDefaultSession();
-    }
-    if (session.isEmpty() || session.get().sparkContext().isStopped()) {
-      return null;
-    }
-    return session.get().sparkContext();
-  }
 
   static synchronized Owners owners(SparkContext context) {
     return APPLICATIONS.computeIfAbsent(
@@ -102,6 +89,16 @@ final class DistributedSearchCacheAffinity {
     @Override
     public synchronized boolean isZero() {
       return locations.isEmpty();
+    }
+
+    synchronized BlockManagerId lookup(Key key) {
+      return locations.get(key);
+    }
+
+    @Override
+    public Owners copyAndReset() {
+      // Spark ships a fresh accumulator to workers. Avoid copying the driver's placement history.
+      return new Owners();
     }
 
     @Override

@@ -156,7 +156,12 @@ public abstract class BaseSparkDistributedVectorSearchIndexTest {
 
     DistributedSearchCacheAffinity.Owners owners =
         DistributedSearchCacheAffinity.owners(spark.sparkContext());
-    BlockManagerId removed = BlockManagerId.apply("removed", "gone.example", 1234, Option.empty());
+    assertTrue(owners.copyAndReset().isZero());
+    assertEquals(2, owners.value().size());
+    // Simulate port reuse after an executor restarts. The original executor ID is no longer live.
+    BlockManagerId live = owners.value().values().iterator().next();
+    BlockManagerId removed =
+        BlockManagerId.apply("removed", live.host(), live.port(), Option.empty());
     for (DistributedSearchCacheAffinity.Key key : owners.value().keySet()) {
       owners.add(new AbstractMap.SimpleImmutableEntry<>(key, removed));
     }

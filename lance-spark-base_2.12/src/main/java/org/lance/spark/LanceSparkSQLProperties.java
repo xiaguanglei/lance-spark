@@ -13,6 +13,7 @@
  */
 package org.lance.spark;
 
+import org.apache.spark.SparkContext;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.internal.SQLConf;
 import scala.Option;
@@ -32,20 +33,32 @@ public final class LanceSparkSQLProperties {
         getConf(SEARCH_DISTRIBUTED_ENABLED, String.valueOf(SEARCH_DISTRIBUTED_ENABLED_DEFAULT)));
   }
 
-  public static boolean isSearchCacheAffinityEnabled() {
-    return Boolean.parseBoolean(getConf(SEARCH_CACHE_AFFINITY_ENABLED, "false"));
+  /** Resolve the placement setting and its application from the same live session. */
+  public static SparkContext searchCacheAffinityContext() {
+    Option<SparkSession> session = activeSession();
+    if (session.isEmpty()
+        || !Boolean.parseBoolean(
+            session.get().conf().get(SEARCH_CACHE_AFFINITY_ENABLED, "false"))) {
+      return null;
+    }
+    return session.get().sparkContext();
   }
 
   public static String getConf(String key, String defaultValue) {
+    Option<SparkSession> session = activeSession();
+    return session.isEmpty()
+        ? SQLConf.get().getConfString(key, defaultValue)
+        : session.get().conf().get(key, defaultValue);
+  }
+
+  private static Option<SparkSession> activeSession() {
     Option<SparkSession> session = SparkSession.getActiveSession();
     // Skip stopped sessions: Spark 3.4/3.5 still return them from both the active and the default
     // lookups after close().
     if (isUnusable(session)) {
       session = SparkSession.getDefaultSession();
     }
-    return isUnusable(session)
-        ? SQLConf.get().getConfString(key, defaultValue)
-        : session.get().conf().get(key, defaultValue);
+    return isUnusable(session) ? Option.empty() : session;
   }
 
   private static boolean isUnusable(Option<SparkSession> session) {

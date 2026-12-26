@@ -97,9 +97,7 @@ public class LanceDistributedSearchInputPartition implements InputPartition {
 
   LanceDistributedSearchInputPartition withPreferredExecutor(BlockManagerId preferred) {
     String location =
-        preferred == null
-            ? null
-            : new ExecutorCacheTaskLocation(preferred.host(), preferred.executorId()).toString();
+        new ExecutorCacheTaskLocation(preferred.host(), preferred.executorId()).toString();
     return new LanceDistributedSearchInputPartition(
         schema, query, fragmentIds, indexSegments, location);
   }

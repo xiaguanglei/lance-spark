@@ -102,15 +102,9 @@ public class LanceDistributedSearchScan implements Scan, Batch, Serializable {
 
   @Override
   public PartitionReaderFactory createReaderFactory() {
-    SparkContext context = affinityContext();
+    SparkContext context = LanceSparkSQLProperties.searchCacheAffinityContext();
     return new LanceDistributedSearchPartitionReaderFactory(
         context == null ? null : DistributedSearchCacheAffinity.owners(context));
-  }
-
-  private static SparkContext affinityContext() {
-    return LanceSparkSQLProperties.isSearchCacheAffinityEnabled()
-        ? DistributedSearchCacheAffinity.activeContext()
-        : null;
   }
 
   @Override
@@ -119,29 +113,35 @@ public class LanceDistributedSearchScan implements Scan, Batch, Serializable {
       plannedPartitions = planPartitionsOnce();
     }
     InputPartition[] partitions = plannedPartitions.clone();
-    SparkContext context = affinityContext();
+    SparkContext context = LanceSparkSQLProperties.searchCacheAffinityContext();
     if (context == null || partitions.length == 0) {
       return partitions;
     }
 
     DistributedSearchCacheAffinity.Owners owners = DistributedSearchCacheAffinity.owners(context);
-    Map<DistributedSearchCacheAffinity.Key, BlockManagerId> previous = owners.value();
-    if (previous.isEmpty()) {
-      return partitions;
-    }
-    Predicate<String> isActive = context.getExecutorMemoryStatus()::contains;
+    Predicate<BlockManagerId> isActive = null;
     for (int i = 0; i < partitions.length; i++) {
       LanceDistributedSearchInputPartition partition =
           (LanceDistributedSearchInputPartition) partitions[i];
       if (partition.getIndexSegments().isEmpty()) {
         continue;
       }
-      DistributedSearchCacheAffinity.Key key = partition.cacheKey();
-      BlockManagerId preferred = previous.get(key);
-      if (preferred != null && !isActive.test(preferred.hostPort())) {
-        preferred = null;
+      BlockManagerId preferred = owners.lookup(partition.cacheKey());
+      if (preferred == null) {
+        continue;
       }
-      partitions[i] = partition.withPreferredExecutor(preferred);
+      if (isActive == null) {
+        // Resolve once, only on a cache hit. A replacement executor may reuse a host and port.
+        try {
+          isActive = context.env().blockManager().master().getMemoryStatus()::contains;
+        } catch (RuntimeException e) {
+          LOG.debug("Executor locations unavailable, skipping vector search placement hints", e);
+          return partitions;
+        }
+      }
+      if (isActive.test(preferred)) {
+        partitions[i] = partition.withPreferredExecutor(preferred);
+      }
     }
     return partitions;
   }
