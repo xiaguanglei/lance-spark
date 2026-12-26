@@ -89,3 +89,37 @@ the namespace.
 ## Validation
 
 The Docker integration suite covers `VECTOR_SEARCH` against the directory namespace and a REST namespace backed by a directory namespace. The `Spark Search Docker` GitHub Actions workflow runs both backends for pull requests.
+
+## Batch search from a Scala DataFrame
+
+When the query vectors are already in Spark, use the input partitions to distribute searches
+against a Lance path. The helper opens the target on the driver to pin its version, then each
+nonempty partition opens that version once. It issues native batch searches without collecting
+the queries on the driver. This API is independent of the SQL extension and namespace settings.
+
+```scala
+import org.lance.spark.LanceSparkReadOptions
+import org.lance.spark.search.LanceQueryPartitionedSearch
+
+// queryId: long, vector: array<float>
+val hits = LanceQueryPartitionedSearch.search(
+  queries.repartition(32),
+  LanceSparkReadOptions.from("/data/products.lance"),
+  column = "embedding",
+  k = 10,
+  batchSize = 128,
+  nprobes = Some(8),
+  prefilter = Some("in_stock = true"))
+
+hits.orderBy("queryId", "rank").show()
+```
+
+Use a unique query ID per input row. The result contains `queryId`, logical `rowId`,
+`distance` and one-based `rank`. A query with no matches contributes no rows. Use the same
+dataset version when resolving row IDs. For reproducible downstream reads, supply read
+options with an explicit version. A prefilter is a Lance predicate applied before top-k.
+
+The target must have a top-level fixed-size float32 vector column and no `query_index`
+column. Choose the input partition count for executor parallelism. `batchSize` limits
+queries per native call (default 128). The helper reduces this count for wide vectors or
+large k using a 32 MiB estimate of vector and hit data, with at least one query per call.
