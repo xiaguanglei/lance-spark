@@ -18,16 +18,19 @@ import org.lance.Fragment;
 import org.lance.index.Index;
 import org.lance.index.IndexCriteria;
 import org.lance.index.IndexDescription;
+import org.lance.spark.LanceSparkSQLProperties;
 import org.lance.spark.utils.FieldPathUtils;
 import org.lance.spark.utils.Utils;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.spark.SparkContext;
 import org.apache.spark.sql.connector.read.Batch;
 import org.apache.spark.sql.connector.read.InputPartition;
 import org.apache.spark.sql.connector.read.PartitionReaderFactory;
 import org.apache.spark.sql.connector.read.Scan;
 import org.apache.spark.sql.types.StructType;
+import org.apache.spark.storage.BlockManagerId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -43,6 +46,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
  * Plans a vector search as one Spark task per searchable unit of the dataset: one task per segment
@@ -98,7 +102,15 @@ public class LanceDistributedSearchScan implements Scan, Batch, Serializable {
 
   @Override
   public PartitionReaderFactory createReaderFactory() {
-    return new LanceDistributedSearchPartitionReaderFactory();
+    SparkContext context = affinityContext();
+    return new LanceDistributedSearchPartitionReaderFactory(
+        context == null ? null : DistributedSearchCacheAffinity.owners(context));
+  }
+
+  private static SparkContext affinityContext() {
+    return LanceSparkSQLProperties.isSearchCacheAffinityEnabled()
+        ? DistributedSearchCacheAffinity.activeContext()
+        : null;
   }
 
   @Override
@@ -106,7 +118,32 @@ public class LanceDistributedSearchScan implements Scan, Batch, Serializable {
     if (plannedPartitions == null) {
       plannedPartitions = planPartitionsOnce();
     }
-    return plannedPartitions.clone();
+    InputPartition[] partitions = plannedPartitions.clone();
+    SparkContext context = affinityContext();
+    if (context == null || partitions.length == 0) {
+      return partitions;
+    }
+
+    DistributedSearchCacheAffinity.Owners owners = DistributedSearchCacheAffinity.owners(context);
+    Map<DistributedSearchCacheAffinity.Key, BlockManagerId> previous = owners.value();
+    if (previous.isEmpty()) {
+      return partitions;
+    }
+    Predicate<String> isActive = context.getExecutorMemoryStatus()::contains;
+    for (int i = 0; i < partitions.length; i++) {
+      LanceDistributedSearchInputPartition partition =
+          (LanceDistributedSearchInputPartition) partitions[i];
+      if (partition.getIndexSegments().isEmpty()) {
+        continue;
+      }
+      DistributedSearchCacheAffinity.Key key = partition.cacheKey();
+      BlockManagerId preferred = previous.get(key);
+      if (preferred != null && !isActive.test(preferred.hostPort())) {
+        preferred = null;
+      }
+      partitions[i] = partition.withPreferredExecutor(preferred);
+    }
+    return partitions;
   }
 
   private InputPartition[] planPartitionsOnce() {

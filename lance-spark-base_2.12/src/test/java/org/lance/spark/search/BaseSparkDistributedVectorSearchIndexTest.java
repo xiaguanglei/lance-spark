@@ -43,10 +43,12 @@ import org.apache.spark.sql.types.MetadataBuilder;
 import org.apache.spark.sql.types.StructField;
 import org.apache.spark.sql.types.StructType;
 import org.apache.spark.sql.vectorized.ColumnarBatch;
+import org.apache.spark.storage.BlockManagerId;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import scala.Option;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -54,6 +56,7 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.nio.file.Path;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -128,6 +131,54 @@ public abstract class BaseSparkDistributedVectorSearchIndexTest {
     }
 
     assertTopKMatchesReference(table, 10);
+  }
+
+  @Test
+  void reusesSuccessfulIndexedUnitsAsPlacementHintsAcrossActions() throws Exception {
+    String table = createTable("idx_cache_affinity", 3);
+    List<Integer> fragments = fragmentIds(table);
+    buildSegmentPerFragment(table, fragments.subList(0, fragments.size() - 1));
+    String sql = vectorSearchSql(table, 5, "");
+    List<Row> expected = collect(sql, true);
+
+    spark.conf().set(LanceSparkSQLProperties.SEARCH_CACHE_AFFINITY_ENABLED, "true");
+    for (InputPartition partition : planPartitions(table, 5, null, null)) {
+      assertEquals(0, partition.preferredLocations().length, "no successful indexed task yet");
+    }
+    assertEquals(expected, collect(sql, true));
+    assertEquals(2, DistributedSearchCacheAffinity.owners(spark.sparkContext()).value().size());
+    for (InputPartition partition : planPartitions(table, 5, null, null)) {
+      LanceDistributedSearchInputPartition unit = (LanceDistributedSearchInputPartition) partition;
+      assertEquals(
+          unit.getIndexSegments().isEmpty() ? 0 : 1, partition.preferredLocations().length);
+    }
+    assertEquals(expected, collect(sql, true));
+
+    DistributedSearchCacheAffinity.Owners owners =
+        DistributedSearchCacheAffinity.owners(spark.sparkContext());
+    BlockManagerId removed = BlockManagerId.apply("removed", "gone.example", 1234, Option.empty());
+    for (DistributedSearchCacheAffinity.Key key : owners.value().keySet()) {
+      owners.add(new AbstractMap.SimpleImmutableEntry<>(key, removed));
+    }
+    for (InputPartition partition : planPartitions(table, 5, null, null)) {
+      assertEquals(0, partition.preferredLocations().length, "executor no longer registered");
+    }
+    assertEquals(expected, collect(sql, true));
+
+    spark.conf().set(LanceSparkSQLProperties.SEARCH_CACHE_AFFINITY_ENABLED, "false");
+    for (InputPartition partition : planPartitions(table, 5, null, null)) {
+      assertEquals(0, partition.preferredLocations().length, "disabled hints");
+    }
+    spark.conf().set(LanceSparkSQLProperties.SEARCH_CACHE_AFFINITY_ENABLED, "true");
+    spark.sql(
+        "INSERT INTO "
+            + table
+            + " SELECT CAST(9999 AS INT), transform(sequence(1, "
+            + DIM
+            + "), x -> CAST(9999 AS FLOAT))");
+    for (InputPartition partition : planPartitions(table, 5, null, null)) {
+      assertEquals(0, partition.preferredLocations().length, "different pinned snapshot");
+    }
   }
 
   @Test

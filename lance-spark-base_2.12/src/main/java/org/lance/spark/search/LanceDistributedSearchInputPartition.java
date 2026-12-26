@@ -13,8 +13,10 @@
  */
 package org.lance.spark.search;
 
+import org.apache.spark.scheduler.ExecutorCacheTaskLocation;
 import org.apache.spark.sql.connector.read.InputPartition;
 import org.apache.spark.sql.types.StructType;
+import org.apache.spark.storage.BlockManagerId;
 
 import java.util.Collections;
 import java.util.List;
@@ -33,16 +35,27 @@ public class LanceDistributedSearchInputPartition implements InputPartition {
   private final LanceSearchQuery query;
   private final List<Integer> fragmentIds;
   private final List<UUID> indexSegments;
+  private final String preferredExecutor;
 
   private LanceDistributedSearchInputPartition(
       StructType schema,
       LanceSearchQuery query,
       List<Integer> fragmentIds,
       List<UUID> indexSegments) {
+    this(schema, query, fragmentIds, indexSegments, null);
+  }
+
+  private LanceDistributedSearchInputPartition(
+      StructType schema,
+      LanceSearchQuery query,
+      List<Integer> fragmentIds,
+      List<UUID> indexSegments,
+      String preferredExecutor) {
     this.schema = schema;
     this.query = query;
     this.fragmentIds = fragmentIds;
     this.indexSegments = indexSegments;
+    this.preferredExecutor = preferredExecutor;
   }
 
   /** An indexed unit: search one segment of a vector index through {@code indexSegments(...)}. */
@@ -76,5 +89,23 @@ public class LanceDistributedSearchInputPartition implements InputPartition {
 
   public List<UUID> getIndexSegments() {
     return indexSegments;
+  }
+
+  DistributedSearchCacheAffinity.Key cacheKey() {
+    return new DistributedSearchCacheAffinity.Key(query.getReadOptions(), indexSegments.get(0));
+  }
+
+  LanceDistributedSearchInputPartition withPreferredExecutor(BlockManagerId preferred) {
+    String location =
+        preferred == null
+            ? null
+            : new ExecutorCacheTaskLocation(preferred.host(), preferred.executorId()).toString();
+    return new LanceDistributedSearchInputPartition(
+        schema, query, fragmentIds, indexSegments, location);
+  }
+
+  @Override
+  public String[] preferredLocations() {
+    return preferredExecutor == null ? new String[0] : new String[] {preferredExecutor};
   }
 }

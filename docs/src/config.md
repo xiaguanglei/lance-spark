@@ -166,6 +166,13 @@ The planner creates one task for every selected vector-index segment and one fla
 each unindexed fragment. `bypass_vector_index=true` uses only flat-search tasks, while
 `fast_search=true` searches only indexed fragments.
 
+For repeated distributed vector searches of the same pinned dataset version,
+`spark.sql.lance.search.distributed.cacheAffinity.enabled=true` lets Spark prefer the executors
+that completed the previous indexed tasks, so later tasks can reuse their Lance Session caches.
+The default is `false`. The hints apply to indexed units within the same Spark application.
+New snapshots and flat-search tasks use normal placement. Spark can still select another
+executor when the preferred executor is unavailable.
+
 A fragment-restricted scan can only prefilter, so a distributed plan cannot reproduce namespace
 execution's default `prefilter=false`, which applies the filter *after* the top k is chosen and
 therefore usually returns fewer rows. A filtered distributed search must say `prefilter=true`

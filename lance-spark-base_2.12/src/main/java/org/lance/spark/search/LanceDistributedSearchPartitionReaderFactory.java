@@ -24,6 +24,18 @@ import org.apache.spark.sql.vectorized.ColumnarBatch;
 public class LanceDistributedSearchPartitionReaderFactory implements PartitionReaderFactory {
   private static final long serialVersionUID = -613298471029384756L;
 
+  // Spark deserializes the reader factory with the task's RDD. Keeping the accumulator here
+  // lets it register with the task context, unlike an accumulator embedded in a partition.
+  private final DistributedSearchCacheAffinity.Owners owners;
+
+  public LanceDistributedSearchPartitionReaderFactory() {
+    this(null);
+  }
+
+  LanceDistributedSearchPartitionReaderFactory(DistributedSearchCacheAffinity.Owners owners) {
+    this.owners = owners;
+  }
+
   @Override
   public PartitionReader<InternalRow> createReader(InputPartition partition) {
     return new LanceSearchRowPartitionReader(createColumnarReader(partition));
@@ -32,7 +44,8 @@ public class LanceDistributedSearchPartitionReaderFactory implements PartitionRe
   @Override
   public PartitionReader<ColumnarBatch> createColumnarReader(InputPartition partition) {
     LanceRuntime.enableOpenTelemetry();
-    return new LanceDistributedSearchColumnarPartitionReader(asDistributedPartition(partition));
+    return new LanceDistributedSearchColumnarPartitionReader(
+        asDistributedPartition(partition), owners);
   }
 
   @Override

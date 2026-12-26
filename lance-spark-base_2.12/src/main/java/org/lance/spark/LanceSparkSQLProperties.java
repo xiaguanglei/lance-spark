@@ -24,9 +24,16 @@ public final class LanceSparkSQLProperties {
 
   public static final boolean SEARCH_DISTRIBUTED_ENABLED_DEFAULT = false;
 
+  public static final String SEARCH_CACHE_AFFINITY_ENABLED =
+      "spark.sql.lance.search.distributed.cacheAffinity.enabled";
+
   public static boolean isSearchDistributedEnabled() {
     return Boolean.parseBoolean(
         getConf(SEARCH_DISTRIBUTED_ENABLED, String.valueOf(SEARCH_DISTRIBUTED_ENABLED_DEFAULT)));
+  }
+
+  public static boolean isSearchCacheAffinityEnabled() {
+    return Boolean.parseBoolean(getConf(SEARCH_CACHE_AFFINITY_ENABLED, "false"));
   }
 
   public static String getConf(String key, String defaultValue) {

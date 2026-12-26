@@ -23,12 +23,14 @@ import org.lance.spark.internal.ExecutorNamespace;
 import org.lance.spark.utils.Utils;
 
 import org.apache.arrow.vector.ipc.ArrowReader;
+import org.apache.spark.SparkEnv;
 import org.apache.spark.sql.connector.read.PartitionReader;
 import org.apache.spark.sql.types.StructField;
 import org.apache.spark.sql.types.StructType;
 import org.apache.spark.sql.vectorized.ColumnarBatch;
 
 import java.io.IOException;
+import java.util.AbstractMap;
 import java.util.List;
 
 /**
@@ -45,6 +47,7 @@ import java.util.List;
 public class LanceDistributedSearchColumnarPartitionReader
     implements PartitionReader<ColumnarBatch> {
   private final LanceDistributedSearchInputPartition partition;
+  private final DistributedSearchCacheAffinity.Owners owners;
   private ExecutorNamespace executorNamespace;
   private Dataset dataset;
   private LanceScanner scanner;
@@ -54,7 +57,14 @@ public class LanceDistributedSearchColumnarPartitionReader
 
   public LanceDistributedSearchColumnarPartitionReader(
       LanceDistributedSearchInputPartition partition) {
+    this(partition, null);
+  }
+
+  LanceDistributedSearchColumnarPartitionReader(
+      LanceDistributedSearchInputPartition partition,
+      DistributedSearchCacheAffinity.Owners owners) {
     this.partition = partition;
+    this.owners = owners;
   }
 
   @Override
@@ -62,10 +72,19 @@ public class LanceDistributedSearchColumnarPartitionReader
     if (finished) {
       return false;
     }
-    if (reader == null) {
+    boolean firstRead = reader == null;
+    if (firstRead) {
       openReader();
     }
-    if (reader.loadNextBatch()) {
+    boolean hasNext = reader.loadNextBatch();
+    if (firstRead && owners != null && !partition.getIndexSegments().isEmpty()) {
+      // A downstream limit can close this reader before reaching EOF. Spark only merges the
+      // accumulator from successful tasks, and the first read has already accessed the index.
+      owners.add(
+          new AbstractMap.SimpleImmutableEntry<>(
+              partition.cacheKey(), SparkEnv.get().blockManager().blockManagerId()));
+    }
+    if (hasNext) {
       currentBatch =
           LanceSearchColumnarPartitionReader.toColumnarBatch(
               reader.getVectorSchemaRoot(), partition.getSchema());
