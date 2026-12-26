@@ -63,8 +63,11 @@ public class BlobReferenceResolver implements AutoCloseable {
 
     @Override
     public void close() {
-      CloseableUtil.closeQuietly(dataset);
-      CloseableUtil.closeQuietly(namespace);
+      try {
+        CloseableUtil.closeQuietly(dataset);
+      } finally {
+        CloseableUtil.closeQuietly(namespace);
+      }
     }
   }
 
@@ -245,7 +248,11 @@ public class BlobReferenceResolver implements AutoCloseable {
               .build();
       return new Source(dataset, namespace);
     } catch (Throwable failure) {
-      CloseableUtil.closeQuietly(namespace);
+      try {
+        namespace.close();
+      } catch (Throwable closeFailure) {
+        failure.addSuppressed(closeFailure);
+      }
       throw failure;
     }
   }

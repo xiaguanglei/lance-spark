@@ -35,24 +35,31 @@ import scala.collection.JavaConverters._
 
 object RecordingBlobNamespace {
   val opens = new AtomicInteger()
+  val descriptions = new AtomicInteger()
   val closes = new AtomicInteger()
 }
 
 class RecordingBlobNamespace extends LanceNamespace with AutoCloseable {
   private var location: String = _
+  private var failClose = false
 
   override def initialize(properties: JMap[String, String], allocator: BufferAllocator): Unit = {
     location = properties.get("location")
+    failClose = properties.get("fail_close") == "true"
     RecordingBlobNamespace.opens.incrementAndGet()
   }
 
   override def namespaceId(): String = location
 
-  override def describeTable(request: DescribeTableRequest): DescribeTableResponse =
+  override def describeTable(request: DescribeTableRequest): DescribeTableResponse = {
+    require(request.getId == Collections.singletonList("source"))
+    RecordingBlobNamespace.descriptions.incrementAndGet()
     new DescribeTableResponse().location(location)
+  }
 
   override def close(): Unit = {
     RecordingBlobNamespace.closes.incrementAndGet()
+    if (failClose) throw new IllegalStateException("namespace close failure")
   }
 }
 
@@ -164,10 +171,15 @@ class BlobReferenceResolverTest {
     } finally paths.close()
   }
 
-  private def sourceContext(uri: String, refresh: Boolean, version: Long = 1): BlobSourceContext = {
+  private def sourceContext(
+      uri: String,
+      refresh: Boolean,
+      version: Long = 1,
+      hasTableId: Boolean = true,
+      failClose: Boolean = false): BlobSourceContext = {
     val options = LanceSparkReadOptions.builder()
       .datasetUri(uri)
-      .tableId(Collections.singletonList("source"))
+      .tableId(if (hasTableId) Collections.singletonList("source") else null)
       .executorCredentialRefresh(refresh)
       .ref(LanceRef.ofMain(version))
       .build()
@@ -175,7 +187,7 @@ class BlobReferenceResolverTest {
       options,
       Collections.emptyMap(),
       classOf[RecordingBlobNamespace].getName,
-      Collections.singletonMap("location", uri))
+      Map("location" -> uri, "fail_close" -> failClose.toString).asJava)
   }
 
   @Test
@@ -191,20 +203,33 @@ class BlobReferenceResolverTest {
       } finally latest.close()
 
       val opens = RecordingBlobNamespace.opens.get()
+      val descriptions = RecordingBlobNamespace.descriptions.get()
       val closes = RecordingBlobNamespace.closes.get()
       val resolver = new BlobReferenceResolver(Map(uri -> enabled, other -> disabled).asJava)
       try {
         assertArrayEquals(data, resolver.resolve(otherRefs.get(0)))
         assertEquals(opens, RecordingBlobNamespace.opens.get())
+        assertEquals(descriptions, RecordingBlobNamespace.descriptions.get())
         assertArrayEquals(data, resolver.resolve(refs.get(0)))
         assertArrayEquals(data, resolver.resolve(refs.get(1)))
         assertEquals(opens + 1, RecordingBlobNamespace.opens.get())
+        assertTrue(RecordingBlobNamespace.descriptions.get() > descriptions)
         assertEquals(closes, RecordingBlobNamespace.closes.get())
         assertNull(enabled.getReadOptions.getNamespace)
       } finally resolver.close()
       resolver.close()
       assertEquals(closes + 1, RecordingBlobNamespace.closes.get())
     }
+  }
+
+  @Test
+  def capturedPathSkipsNamespaceReconstruction(): Unit = withSource() { (uri, refs) =>
+    val context = sourceContext(uri, refresh = true, hasTableId = false)
+    val opens = RecordingBlobNamespace.opens.get()
+    val resolver = new BlobReferenceResolver(Collections.singletonMap(uri, context))
+    try assertArrayEquals(data, resolver.resolve(refs.get(0)))
+    finally resolver.close()
+    assertEquals(opens, RecordingBlobNamespace.opens.get())
   }
 
   @Test
@@ -219,12 +244,14 @@ class BlobReferenceResolverTest {
 
   @Test
   def failedSourceOpenReleasesClientImmediately(): Unit = withSource() { (uri, refs) =>
-    val context = sourceContext(uri, refresh = true, version = 99)
+    val context = sourceContext(uri, refresh = true, version = 99, failClose = true)
     val opens = RecordingBlobNamespace.opens.get()
     val closes = RecordingBlobNamespace.closes.get()
     val resolver = new BlobReferenceResolver(Collections.singletonMap(uri, context))
     try {
-      assertThrows(classOf[Exception], () => resolver.resolve(refs.get(0)))
+      val failure = assertThrows(classOf[Exception], () => resolver.resolve(refs.get(0)))
+      assertTrue(failure.getMessage.contains("99"), failure.toString)
+      assertTrue(failure.getSuppressed.exists(_.getMessage == "namespace close failure"))
       assertEquals(opens + 1, RecordingBlobNamespace.opens.get())
       assertEquals(closes + 1, RecordingBlobNamespace.closes.get())
     } finally resolver.close()
