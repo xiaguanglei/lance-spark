@@ -64,32 +64,6 @@ Use positional arguments for simple calls and Spark 3.4 compatibility.
 
 The result includes the requested table columns and a nullable `_distance` float column. If `with_row_id => true`, or if `_rowid` is listed in `columns`, the result also includes Lance row ids.
 
-## Execution
-
-By default, Spark plans `VECTOR_SEARCH` with one input partition and calls the Lance namespace
-`queryTable` API. When `spark.sql.lance.search.distributed.enabled=true` (see
-[Distributed Search](../../config.md#distributed-search)), Spark instead opens the dataset from its
-executors, searches vector-index segments and uncovered fragments in parallel, and globally merges
-their candidates. The merge sorts by the distance each task reported, so each
-task returns only its own top `num_results + offset` rows: a row outside a task's local top k
-cannot enter the global top k. `nprobes` and `refine_factor` apply per task.
-
-Distributed execution treats `nprobes` as an exact probe count. A namespace server can instead
-forward it as a lower bound and let the search probe further, in which case the two paths reach
-different recall for the same tuning. Re-check recall after enabling the flag; raise `nprobes`, or
-use `bypass_vector_index => true` for an exact baseline, if the results need to be comparable.
-
-A filtered distributed search must pass `prefilter=true`, which returns the true filtered top k.
-Namespace execution defaults to `prefilter=false` and applies the filter after choosing the top k,
-which usually returns fewer rows; a distributed plan cannot reproduce that, so omitting `prefilter`
-with a `filter` fails during planning instead of silently changing the result. `lower_bound` and
-`upper_bound` are not supported either. Disable distributed execution to run any of these through
-the namespace.
-
-## Validation
-
-The Docker integration suite covers `VECTOR_SEARCH` against the directory namespace and a REST namespace backed by a directory namespace. The `Spark Search Docker` GitHub Actions workflow runs both backends for pull requests.
-
 ## Batch search from a Scala DataFrame
 
 When the query vectors are already in Spark, use the input partitions to distribute searches
@@ -123,3 +97,29 @@ The target must have a top-level fixed-size float32 vector column and no `query_
 column. Choose the input partition count for executor parallelism. `batchSize` limits
 queries per native call (default 128). The helper reduces this count for wide vectors or
 large k using a 32 MiB estimate of vector and hit data, with at least one query per call.
+
+## Execution
+
+By default, Spark plans `VECTOR_SEARCH` with one input partition and calls the Lance namespace
+`queryTable` API. When `spark.sql.lance.search.distributed.enabled=true` (see
+[Distributed Search](../../config.md#distributed-search)), Spark instead opens the dataset from its
+executors, searches vector-index segments and uncovered fragments in parallel, and globally merges
+their candidates. The merge sorts by the distance each task reported, so each
+task returns only its own top `num_results + offset` rows: a row outside a task's local top k
+cannot enter the global top k. `nprobes` and `refine_factor` apply per task.
+
+Distributed execution treats `nprobes` as an exact probe count. A namespace server can instead
+forward it as a lower bound and let the search probe further, in which case the two paths reach
+different recall for the same tuning. Re-check recall after enabling the flag; raise `nprobes`, or
+use `bypass_vector_index => true` for an exact baseline, if the results need to be comparable.
+
+A filtered distributed search must pass `prefilter=true`, which returns the true filtered top k.
+Namespace execution defaults to `prefilter=false` and applies the filter after choosing the top k,
+which usually returns fewer rows; a distributed plan cannot reproduce that, so omitting `prefilter`
+with a `filter` fails during planning instead of silently changing the result. `lower_bound` and
+`upper_bound` are not supported either. Disable distributed execution to run any of these through
+the namespace.
+
+## Validation
+
+The Docker integration suite covers `VECTOR_SEARCH` against the directory namespace and a REST namespace backed by a directory namespace. The `Spark Search Docker` GitHub Actions workflow runs both backends for pull requests.
