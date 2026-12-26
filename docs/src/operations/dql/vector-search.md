@@ -108,6 +108,10 @@ types and partially indexed tables keep the existing scan plan. Each task fetche
 requested payload for its own candidates before Spark merges the results. More tasks can
 increase scheduling and row-fetch costs. Set the cap back to `1` to disable splitting.
 
+Spark pushes the outer projection down to the distributed scan. For example, selecting
+only `_rowid` and `_distance` with `with_row_id => true` lets split IVF tasks return
+candidates directly without fetching vectors or other payload columns.
+
 ## Validation
 
 The Docker integration suite covers `VECTOR_SEARCH` against the directory namespace and a REST namespace backed by a directory namespace. The `Spark Search Docker` GitHub Actions workflow runs both backends for pull requests.

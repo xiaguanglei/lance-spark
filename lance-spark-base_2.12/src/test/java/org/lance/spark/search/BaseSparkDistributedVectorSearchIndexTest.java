@@ -38,6 +38,7 @@ import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.apache.spark.sql.connector.read.InputPartition;
 import org.apache.spark.sql.connector.read.PartitionReader;
+import org.apache.spark.sql.execution.datasources.v2.DataSourceV2ScanRelation;
 import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.types.Metadata;
 import org.apache.spark.sql.types.MetadataBuilder;
@@ -150,6 +151,37 @@ public abstract class BaseSparkDistributedVectorSearchIndexTest {
     spark.conf().set(LanceSparkSQLProperties.SEARCH_IVF_TASKS_PER_SEGMENT, "1");
     assertEquals(collect(projected, true), projectedHits);
     assertEquals(collect(metadata, true), metadataHits);
+  }
+
+  @Test
+  void prunesUnrequestedIvfPayloadBeforeTheGlobalMerge() throws Exception {
+    String table = createTable("ivf_projection", 1);
+    buildSegmentPerFragment(table, fragmentIds(table));
+    String sql =
+        "SELECT _rowid, _distance FROM VECTOR_SEARCH(table => '"
+            + table
+            + "', query_vector => "
+            + queryVectorSql()
+            + ", k => 4, nprobes => 2, with_row_id => true)";
+    List<Row> expected = collect(sql, true);
+    spark.conf().set(LanceSparkSQLProperties.SEARCH_IVF_TASKS_PER_SEGMENT, "2");
+    var metadata = spark.sql(sql);
+    DataSourceV2ScanRelation relation =
+        (DataSourceV2ScanRelation)
+            metadata
+                .queryExecution()
+                .optimizedPlan()
+                .find(node -> node instanceof DataSourceV2ScanRelation)
+                .get();
+    LanceDistributedSearchScan scan = (LanceDistributedSearchScan) relation.scan();
+    assertEquals(List.of("_distance", "_rowid"), List.of(scan.readSchema().fieldNames()));
+    InputPartition[] parts = scan.planInputPartitions();
+    assertEquals(2, parts.length);
+    for (InputPartition part : parts) {
+      LanceDistributedSearchInputPartition slice = (LanceDistributedSearchInputPartition) part;
+      assertEquals(List.of("_distance"), slice.getQuery().getOutputColumns());
+    }
+    assertEquals(expected, metadata.collectAsList());
   }
 
   @Test

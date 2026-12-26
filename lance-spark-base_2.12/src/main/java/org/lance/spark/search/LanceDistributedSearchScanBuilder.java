@@ -13,21 +13,53 @@
  */
 package org.lance.spark.search;
 
+import org.lance.spark.LanceConstant;
+
 import org.apache.spark.sql.connector.read.Scan;
-import org.apache.spark.sql.connector.read.ScanBuilder;
+import org.apache.spark.sql.connector.read.SupportsPushDownRequiredColumns;
+import org.apache.spark.sql.types.StructField;
 import org.apache.spark.sql.types.StructType;
 
-public class LanceDistributedSearchScanBuilder implements ScanBuilder {
+import java.util.ArrayList;
+import java.util.List;
+
+public class LanceDistributedSearchScanBuilder implements SupportsPushDownRequiredColumns {
   private final StructType schema;
   private final LanceSearchQuery query;
+  private StructType projection;
 
   public LanceDistributedSearchScanBuilder(StructType schema, LanceSearchQuery query) {
     this.schema = schema;
     this.query = query;
+    this.projection = schema;
+  }
+
+  @Override
+  public void pruneColumns(StructType requiredSchema) {
+    // Both the scanner and takeRows request whole top-level fields, including nested structs.
+    // Preserve their physical child order when Spark requests only part of a struct.
+    StructField[] fields = new StructField[requiredSchema.size()];
+    String[] names = requiredSchema.fieldNames();
+    for (int i = 0; i < fields.length; i++) {
+      fields[i] = schema.apply(names[i]);
+    }
+    projection = new StructType(fields);
   }
 
   @Override
   public Scan build() {
-    return new LanceDistributedSearchScan(schema, query);
+    if (schema.equals(projection)) {
+      return new LanceDistributedSearchScan(schema, query);
+    }
+    // Spark keeps _distance and _rowid for the global merge. The scanner returns row IDs
+    // through withRowId, while a projection of just _distance avoids reading any payload.
+    List<String> columns = new ArrayList<>();
+    for (String name : projection.fieldNames()) {
+      if (!LanceConstant.ROW_ID.equals(name)) {
+        columns.add(name);
+      }
+    }
+    return new LanceDistributedSearchScan(
+        projection, query.toBuilder().outputColumns(columns).build());
   }
 }
